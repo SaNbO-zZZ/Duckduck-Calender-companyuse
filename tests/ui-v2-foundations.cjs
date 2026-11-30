@@ -69,6 +69,7 @@ test('month read selects only active birthdays for that month and observes leap 
   process.env.SUPABASE_URL = 'https://birthday.example.test';
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'fixture';
   t.mock.method(global, 'fetch', async (url) => {
+    if (!new URL(url).pathname.endsWith('/feishu_users')) return Response.json([]);
     const params = new URL(url).searchParams;
     assert.equal(params.get('is_active'), 'eq.true');
     assert.equal(params.get('select'), 'open_id,name,avatar_url,birth_day');
@@ -86,7 +87,7 @@ test('pre-migration month stays readable, while other database failures propagat
   process.env.SUPABASE_URL = 'https://birthday.example.test';
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'fixture';
   let code = '42703', column = 'birth_day', status = 400;
-  t.mock.method(global, 'fetch', async () => Response.json(
+  t.mock.method(global, 'fetch', async url => !new URL(url).pathname.endsWith('/feishu_users') ? Response.json([]) : Response.json(
     { code, message: 'column feishu_users.' + column + ' does not exist' }, { status },
   ));
   const read = () => monthData({ search: async () => [] }, '2026-11');
@@ -109,6 +110,7 @@ test('missing NMC description keeps usable wind and temperature, without claimin
 
 test('public holiday searches coalesce by month and recover after expiry or failure', async (t) => {
   const { holidays } = require('../dist/auth/lib/calendar-reads');
+  t.mock.method(global,'fetch',async () => Response.json([]));
   let now = Date.UTC(2030, 0, 1), calls = 0, fail = false;
   t.mock.method(Date, 'now', () => now);
   const api = { search: async () => {

@@ -43,63 +43,6 @@ test('Base write contention retries with the same person fields and client token
   assert.equal(params.get('client_token'), key);
 });
 
-test('registration replays one receipt after a status mirror failure and mentions a shared recipient once', async (t) => {
-  const actor = 'ou_fixture',
-    form = {
-      requestKey: randomUUID(),
-      mentorId: actor,
-      kind: 'early',
-      start: '',
-      end: '',
-      arrivalTime: '',
-      leaveType: '',
-    };
-  let saved,
-    creations = 0,
-    sends = 0,
-    mirrorAttempts = 0;
-  t.mock.method(global, 'fetch', async (url, init) => {
-    if (new URL(url).pathname.endsWith('/feishu_users'))
-      return Response.json([{ open_id: actor, name: 'Fixture' }]);
-    if (init.method === 'GET') return Response.json(saved ? [saved] : []);
-    if (init.method === 'POST')
-      saved = { id: 'receipt', record_state: 'creating', ...JSON.parse(init.body) };
-    else Object.assign(saved, JSON.parse(init.body));
-    return Response.json([saved]);
-  });
-  const api = {
-    hr: async () => actor,
-    create: async () => {
-      creations++;
-      return 'rec1';
-    },
-    send: async (to, key, post) => {
-      sends++;
-      assert.equal(to, actor);
-      assert.deepEqual(
-        post.content.flat().filter((tag) => tag.tag === 'at'),
-        [{ tag: 'at', user_id: actor }],
-      );
-    },
-    update: async (target, record, fields) => {
-      assert.deepEqual([target, record, fields], [tables.attendance, 'rec1', { 通知状态: '已发送' }]);
-      if (++mirrorAttempts === 1) throw Error('mirror busy');
-    },
-  };
-  const first = await register(api, actor, form);
-  assert.equal(first.recorded, true);
-  assert.equal(first.notifications, 'sent');
-  assert.match(first.message, /待同步/);
-  const replayed = await register(api, actor, form);
-  assert.equal(replayed.recordId, first.recordId);
-  assert.doesNotMatch(replayed.message, /待同步/);
-  assert.equal(mirrorAttempts, 2);
-  assert.equal(creations, 1);
-  assert.equal(sends, 1);
-  await assert.rejects(register(api, actor, { ...form, kind: 'late' }), { status: 409 });
-  assert.equal(mirrorAttempts, 2);
-});
-
 test('cron rejects missing authorization before contacting the database', async (t) => {
   const fetch = t.mock.method(global, 'fetch', () => {
     throw Error('unexpected upstream');
@@ -199,30 +142,19 @@ for (const [kind, leaveType, table, label] of [
       start: '2099-05-04T09:00', end: '2099-05-04T18:00',
       arrivalDate: '2099-05-04', arrivalTime: '10:30',
     };
-    let receipt;
-    t.mock.method(global, 'fetch', async (url, init) => {
-      if (url.pathname.endsWith('/feishu_users'))
-        return Response.json([actor, mentor, hr].map((id) => ({ open_id: id, name: 'Fixture' })));
-      assert.equal(url.pathname, '/rest/v1/calendar_submission');
-      if (init.method === 'GET') return Response.json(receipt ? [receipt] : []);
-      const values = JSON.parse(init.body);
-      if (init.method === 'POST') {
-        assert.equal(receipt, undefined);
-        receipt = { id: 'receipt', record_state: 'creating', ...values };
-      } else {
-        assert.equal(init.method, 'PATCH');
-        Object.assign(receipt, values);
-      }
-      return Response.json([receipt]);
-    });
+    require('./helpers/registration-db.cjs')(t);
+    const delivery = require('../dist/auth/lib/registration-delivery');
+    t.mock.method(delivery, 'scheduleDelivery', () => {});
     const api = {
       hr: async () => hr,
       create: t.mock.fn(async () => 'record'),
       send: t.mock.fn(async () => 'message'),
       update: t.mock.fn(async () => {}),
     };
-    assert.equal((await register(api, actor, form)).notifications, 'sent');
-    assert.equal((await register(api, actor, form)).recordId, 'record');
+    const receipt = await register(api, actor, form);
+    assert.equal(receipt.recorded, true);
+    await delivery.deliverRegistration(api, receipt.recordId);
+    assert.equal((await register(api, actor, form)).recordId, receipt.recordId);
     assert.equal(api.create.mock.callCount(), 1);
     const [target, fields, clientToken] = api.create.mock.calls[0].arguments;
     assert.equal(target, tables[table]);
@@ -236,8 +168,8 @@ for (const [kind, leaveType, table, label] of [
       assert.equal(key, 'registration:' + form.requestKey + ':' + recipient);
       assert.deepEqual(post.content.flat().filter((tag) => tag.tag === 'at').map((tag) => tag.user_id), [mentor, hr]);
     }
-    assert.equal(api.update.mock.callCount(), 1);
-    assert.deepEqual(api.update.mock.calls[0].arguments, [target, 'record', { 通知状态: '已发送' }]);
+    assert.equal(fields['通知状态'], '已发送');
+    assert.equal(api.update.mock.callCount(), 0);
   });
 }
 

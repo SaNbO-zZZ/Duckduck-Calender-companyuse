@@ -1,5 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { handler, HttpError, requireBusinessWrites, setting } from '../../lib/feishu-auth.js';
+import { waitUntil } from '@vercel/functions';
+import { compensate } from '../../lib/registration-delivery.js';
+import { retryEvents } from '../../lib/bot-webhook.js';
 import { json } from '../../lib/business-http.js';
 import { dutyDay, remind } from '../../lib/duty.js';
 import { Feishu } from '../../lib/feishu-platform.js';
@@ -25,7 +28,14 @@ export default handler(
       });
     }
     requireBusinessWrites();
-    json(ctx, await remind(new Feishu(), ctx.origin));
+    const api = new Feishu();
+    const recovery = Promise.all([compensate(api), retryEvents(api)]);
+    if (ctx.url.searchParams.get('syncOnly') === '1') {
+      const [result] = await recovery;
+      return json(ctx,result);
+    }
+    waitUntil(recovery.catch(() => console.error('Registration compensation deferred')));
+    json(ctx, await remind(api, ctx.origin));
   },
   ['GET', 'POST'],
 );

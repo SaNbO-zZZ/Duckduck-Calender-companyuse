@@ -342,6 +342,7 @@ export default function Calendar() {
                 halloween={theme?.key === 'halloween'}
               />
             </div>
+            {cal.data?.partial && <p role="status">部分历史登记或节假日尚未同步，已显示主库登记。</p>}
             <MonthCard
               month={month}
               date={date}

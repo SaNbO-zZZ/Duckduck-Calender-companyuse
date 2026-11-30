@@ -116,8 +116,8 @@ export const login: Route = async ({ res, url, origin }) => {
   redirect(res, authorize.toString());
 };
 
-async function jsonRequest(url: URL | string, init: RequestInit) {
-  const result = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(8000) });
+async function jsonRequest(url: URL | string, init: RequestInit, timeout = 8000) {
+  const result = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeout) });
   if (!result.ok) {
     const error = await result.json().catch(() => ({}));
     if (['PT400','PT403','PT404','PT409'].includes(error.code)) throw new HttpError(Number(error.code.slice(2)), error.message);
@@ -132,7 +132,7 @@ async function jsonRequest(url: URL | string, init: RequestInit) {
   return payload ? JSON.parse(payload) : null;
 }
 
-export async function db<T>(path: string, method = 'GET', body?: unknown, prefer?: string): Promise<T> {
+export async function db<T>(path: string, method = 'GET', body?: unknown, prefer?: string, timeout = 8000): Promise<T> {
   const url = new URL(setting('SUPABASE_URL'));
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid database URL');
   const serviceKey = setting('SUPABASE_SERVICE_ROLE_KEY');
@@ -141,7 +141,7 @@ export async function db<T>(path: string, method = 'GET', body?: unknown, prefer
   if (prefer) headers.Prefer = prefer;
   return jsonRequest(new URL('/rest/v1/' + path, url), {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  }, timeout);
 }
 
 export const callback: Route = async ({ req, res, url, origin }) => {

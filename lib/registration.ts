@@ -1,9 +1,10 @@
+import { scheduleDelivery } from './registration-delivery.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { beijingDate, parseBeijingDate } from '../shared/duty-calendar.js';
 import type { RegistrationResult } from '../shared/api.interface.js';
-import { db, HttpError } from './feishu-auth.js';
-import { Feishu, messageUuid, openId, tables } from './feishu-platform.js';
+import { db, HttpError, requireBusinessWrites } from './feishu-auth.js';
+import { Feishu, openId } from './feishu-platform.js';
 import { directory, input, insert, patch, query } from './business-http.js';
 
 const form = z
@@ -21,20 +22,32 @@ const form = z
       .optional(),
   })
   .strict();
-type Form = z.infer<typeof form>;
-type Row = {
+export type Form = z.infer<typeof form>;
+export type Submission = {
   id: string;
+  request_key: string;
   applicant: string;
+  mentor: string;
+  hr: string;
   payload_hash: string;
   submitted_ms: number;
+  start_ms: number;
+  end_ms: number;
+  kind: Form['kind'];
+  leave_type: Form['leaveType'];
   record_id: string | null;
   record_state: string;
   mentor_state: string;
   hr_state: string;
-  base_status_synced: boolean | null;
+  supabase_primary: boolean;
+  status: 'active' | 'cancelled';
+  revision: number;
+  base_sync_state: string;
+  base_sync_attempts: number;
 };
 const table = 'calendar_submission';
-const time = (ms: number) => new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
+export const time = (ms: number) =>
+  new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
 
 function stamp(value: string) {
   const ms = Date.parse(value + ':00+08:00');
@@ -59,73 +72,79 @@ export function interval(f: Form, now: number) {
     throw new HttpError(400, '预计到达须晚于所选日期 10:00 且晚于当前时刻。');
   return { start, end };
 }
-function result(row: Row): RegistrationResult {
-  const recorded = Boolean(row.record_id && row.record_state === 'created');
-  const sent = recorded && row.hr_state === 'sent' && row.mentor_state === 'sent';
+function result(row: Submission): RegistrationResult {
+  const recorded = row.record_state === 'created';
+  const sent = row.hr_state === 'sent' && row.mentor_state === 'sent';
   const processing =
-    Date.now() - row.submitted_ms < 120000 &&
-    (row.record_state === 'creating' ||
-      (recorded && [row.mentor_state, row.hr_state].some((s) => ['sending', 'pending'].includes(s))));
+    recorded &&
+    !sent &&
+    ![row.mentor_state, row.hr_state].includes('pending_review') &&
+    Date.now() - row.submitted_ms < 120000;
   return {
     recorded,
-    recordId: row.record_id,
+    recordId: recorded ? (row.supabase_primary ? row.id : row.record_id || row.id) : null,
     processing,
     notifications: sent ? 'sent' : processing ? 'sending' : 'pending_review',
-    message: (sent
-      ? '已登记，已向 Mentor 和人事发送通知。'
-      : processing
-        ? '正在处理，请稍候。'
-        : recorded
-          ? '已登记，通知待核对。'
-          : '登记结果待核对，请勿重复提交。') +
-      (recorded && !processing && row.base_status_synced === false ? ' 多维表格的通知状态待同步。' : ''),
+    message: !recorded
+      ? '历史登记结果待核对。'
+      : row.status === 'cancelled'
+        ? '登记已撤销。'
+        : sent
+          ? '已登记，已向 Mentor 和人事发送通知。'
+          : '已登记，通知投递中或待补发。',
   };
 }
-
-async function existing(key: string, actor: string) {
-  const rows = await db<Row[]>(
-    query(table, { request_key: 'eq.' + key, applicant: 'eq.' + actor, limit: '1' }),
+export async function existing(key: string, actor: string) {
+  const [row] = await db<Submission[]>(
+    query(table, { request_key: 'eq.' + key, applicant: 'eq.' + actor }),
   );
-  return rows[0];
+  return row;
 }
 export async function registrationStatus(key: string | null, actor: string) {
   const row = await existing(input(z.uuid(), key), actor);
   return { result: row ? result(row) : null };
 }
-async function syncBaseStatus(api: Feishu, target: string, row: Row) {
-  const outcome = result(row);
-  if (row.base_status_synced !== false || !outcome.recorded || !row.record_id ||
-      ![row.mentor_state, row.hr_state].every(s => s === 'sent' || s === 'pending_review')) return outcome;
-  try {
-    await api.update(target, row.record_id, {
-      通知状态: outcome.notifications === 'sent' ? '已发送' : '待核对',
-    });
-    const [updated] = await patch<Row>(table, { id: 'eq.' + row.id }, { base_status_synced: true });
-    if (updated) return result(updated);
-  } catch {
-    // A retry can safely repair this field without creating a record or sending again.
-  }
-  return outcome;
+export async function owned(id: string, actor: string) {
+  const [row] = await db<Submission[]>(
+    query(table, {
+      id: 'eq.' + input(z.uuid(), id),
+      applicant: 'eq.' + openId.parse(actor),
+      record_state: 'eq.created',
+    }),
+  );
+  if (!row) throw new HttpError(403, '仅申请人本人可以操作此登记。');
+  return row;
 }
-function replay(api: Feishu, target: string, row: Row | undefined, hash: string) {
+export async function defaultMentor(actor: string) {
+  const [user] = await db<{ default_mentor_open_id: string | null }[]>(
+    query('feishu_users', {
+      select: 'default_mentor_open_id',
+      open_id: 'eq.' + openId.parse(actor),
+      is_active: 'eq.true',
+    }),
+  );
+  if (!user) throw new HttpError(403, '仅在职成员可以登记。');
+  return user.default_mentor_open_id;
+}
+function replay(row: Submission | undefined, hash: string) {
   if (!row || row.payload_hash !== hash) throw new HttpError(409, '登记编号冲突。');
-  return syncBaseStatus(api, target, row);
+  return row;
 }
-
-export async function register(api: Feishu, actor: string, raw: unknown) {
+async function validatePeople(ids: string[]) {
+  const people = await directory(ids);
+  if (ids.some((id) => !people.some((p) => p.open_id === id && p.name)))
+    throw new HttpError(400, '登记人员资料未核实，请重新选择。');
+}
+export async function createRegistration(api: Feishu, actor: string, raw: unknown, at = Date.now()) {
+  requireBusinessWrites();
   const f = input(form, raw);
-  const target = f.kind === 'leave' ? tables.leave : tables.attendance;
   const hash = createHash('sha256').update(JSON.stringify(f)).digest('hex');
   const prior = await existing(f.requestKey, actor);
-  if (prior) return replay(api, target, prior, hash);
-  const now = Date.now(),
-    { start, end } = interval(f, now);
-  const hr = await api.hr(),
-    recipients = [...new Set([f.mentorId, hr])];
-  const people = await directory([actor, ...recipients]);
-  if ([actor, ...recipients].some((id) => !people.some((p) => p.open_id === id && p.name)))
-    throw new HttpError(400, '登记人员资料未核实。');
-  const [claim] = await insert<Row>(table, 'request_key', {
+  if (prior) return replay(prior, hash);
+  const { start, end } = interval(f, at);
+  const hr = await api.hr();
+  await validatePeople([actor, f.mentorId, hr]);
+  const [row] = await insert<Submission>(table, 'request_key', {
     request_key: f.requestKey,
     applicant: actor,
     mentor: f.mentorId,
@@ -134,82 +153,75 @@ export async function register(api: Feishu, actor: string, raw: unknown) {
     leave_type: f.leaveType,
     start_ms: start,
     end_ms: end,
-    submitted_ms: now,
+    submitted_ms: Date.now(),
     payload_hash: hash,
+    supabase_primary: true,
+    record_state: 'created',
     base_status_synced: false,
     _created_by: actor,
     _updated_by: actor,
   });
-  if (!claim) return replay(api, target, await existing(f.requestKey, actor), hash);
-
-  const label = f.kind === 'leave' ? f.leaveType : f.kind === 'late' ? '晚到' : '提前离开';
-  const changes = async (values: Partial<Row>) => {
-    const [updated] = await patch<Row>(table, { id: 'eq.' + claim.id }, values);
-    if (!updated) throw new Error('Missing registration');
-    Object.assign(claim, updated);
-  };
-  let record: string;
-  try {
-    record = await api.create(
-      target,
-      {
-        登记编号: f.requestKey,
-        申请人: [{ id: actor }],
-        Mentor: [{ id: f.mentorId }],
-        人事: [{ id: hr }],
-        开始时间: start,
-        结束时间: end,
-        状态: '已登记',
-        通知状态: '发送中',
-        ...(f.kind === 'leave' ? { 类型: label } : { 登记类型: label, 登记时间: now }),
-      },
-      messageUuid('record:' + f.requestKey),
-    );
-  } catch {
-    await changes({ record_state: 'requires_review' });
-    return result(claim);
-  }
-  await changes({ record_state: 'created', record_id: record });
-  for (const recipient of recipients) {
-    let state = 'sent';
-    try {
-      await api.send(recipient, 'registration:' + f.requestKey + ':' + recipient, {
-        title: '鸭鸭日历 · ' + label + '知会',
-        content: [
-          [
-            {
-              tag: 'text',
-              text:
-                (people.find((p) => p.open_id === actor)?.name || '申请人') +
-                ' · ' +
-                label +
-                '，' +
-                time(start) +
-                ' 至 ' +
-                time(end),
-            },
-          ],
-          f.mentorId === hr
-            ? [
-                { tag: 'text', text: 'Mentor 兼人事：' },
-                { tag: 'at', user_id: hr },
-              ]
-            : [
-                { tag: 'text', text: 'Mentor：' },
-                { tag: 'at', user_id: f.mentorId },
-                { tag: 'text', text: '　人事：' },
-                { tag: 'at', user_id: hr },
-              ],
-          [{ tag: 'text', text: '仅知会。登记编号 ' + f.requestKey }],
-        ],
-      });
-    } catch {
-      state = 'pending_review';
-    }
-    await changes({
-      ...(recipient === f.mentorId && { mentor_state: state }),
-      ...(recipient === hr && { hr_state: state }),
-    });
-  }
-  return syncBaseStatus(api, target, claim);
+  return row || replay(await existing(f.requestKey, actor), hash);
+}
+async function revise(row: Submission, revision: number, changes: object) {
+  const [updated] = await patch<Submission>(
+    table,
+    {
+      id: 'eq.' + row.id,
+      applicant: 'eq.' + row.applicant,
+      revision: 'eq.' + input(z.int().positive(), revision),
+      status: 'eq.active',
+      record_state: 'eq.created',
+    },
+    {
+      ...changes,
+      revision: revision + 1,
+      base_sync_state: 'pending',
+      base_status_synced: false,
+      base_sync_error: null,
+      mentor_state: 'pending',
+      hr_state: 'pending',
+      _updated_by: row.applicant,
+    },
+  );
+  if (!updated) throw new HttpError(409, '这份回执已更新，请使用最新回执。');
+  return updated;
+}
+export async function updateRegistration(
+  api: Feishu,
+  actor: string,
+  id: string,
+  revision: number,
+  raw: unknown,
+) {
+  requireBusinessWrites();
+  const row = await owned(id, actor),
+    f = input(form, raw);
+  if (f.kind !== row.kind || f.requestKey !== row.request_key)
+    throw new HttpError(400, '登记类型或编号不符。');
+  // Early departures always end at the next Beijing midnight.
+  const at = f.kind === 'early' ? stamp(f.start) : Date.now();
+  const { start, end } = interval(f, at);
+  const hr = await api.hr();
+  await validatePeople([actor, f.mentorId, hr]);
+  return revise(row, revision, {
+    start_ms: start,
+    end_ms: end,
+    leave_type: f.leaveType,
+    mentor: f.mentorId,
+    hr,
+  });
+}
+export async function cancelRegistration(actor: string, id: string, revision: number) {
+  requireBusinessWrites();
+  return revise(await owned(id, actor), revision, {
+    status: 'cancelled',
+    cancelled_ms: Date.now(),
+    cancel_reason: '申请人撤销',
+  });
+}
+export async function register(api: Feishu, actor: string, raw: unknown) {
+  const row = await createRegistration(api, actor, raw);
+  if (row.record_state === 'created') scheduleDelivery(api, row.id);
+  return result(row);
 }

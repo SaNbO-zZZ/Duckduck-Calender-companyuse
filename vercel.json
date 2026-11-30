@@ -1,6 +1,14 @@
 {
   "rewrites": [
     {
+      "source": "/api/feishu/events",
+      "destination": "/api/feishu"
+    },
+    {
+      "source": "/api/feishu/cards",
+      "destination": "/api/feishu"
+    },
+    {
       "source": "/api/calendar/:route+",
       "destination": "/api/calendar?route=:route"
     },

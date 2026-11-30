@@ -4,6 +4,7 @@ export interface CalendarPerson { id: string; name: string; avatar?: string; }
 export interface CalendarEvent { id: string; userIds: string[]; type: string; start: number; end: number; }
 export interface Holiday { date: string; name: string; type: string; }
 export interface CalendarData {
+  partial?: boolean;
   events: CalendarEvent[];
   /** All notices overlapping the current Beijing date; clients resolve exact-time presence. */
   todayEvents: CalendarEvent[];

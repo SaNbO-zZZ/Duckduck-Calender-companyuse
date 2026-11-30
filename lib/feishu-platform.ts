@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { HttpError, setting } from './feishu-auth.js';
+import { HttpError, requireBusinessWrites, setting } from './feishu-auth.js';
+
+import { cached } from './runtime-cache.js';
 
 export const openId = z.string().regex(/^ou_[A-Za-z0-9]+$/);
 export const tables = {
@@ -140,7 +142,11 @@ export class Feishu {
     return { revision, blocks };
   }
 
-  async hr() {
+  hr() {
+    return cached('hr_open_id', 86400000, () => this.readHr());
+  }
+
+  private async readHr() {
     const records = await this.search(
       tables.settings,
       ['人事人员'],
@@ -161,6 +167,7 @@ export class Feishu {
   }
 
   async create(table: string, fields: Record<string, unknown>, key: string) {
+    requireBusinessWrites();
     const data = await this.call(
       this.recordsUrl(table, '', { client_token: key }),
       'POST',
@@ -171,6 +178,7 @@ export class Feishu {
   }
 
   async update(table: string, recordId: string, fields: Record<string, unknown>) {
+    requireBusinessWrites();
     const data = await this.call(
       this.recordsUrl(table, '/' + encodeURIComponent(recordId)),
       'PUT',
@@ -180,7 +188,24 @@ export class Feishu {
     if (data.record?.record_id !== recordId) throw new HttpError(502, '飞书更新回执不匹配。');
   }
 
+  async sendCard(recipient: string, key: string, card: object, replyTo?: string) {
+    requireBusinessWrites();
+    const path = replyTo ? 'im/v1/messages/' + encodeURIComponent(replyTo) + '/reply'
+      : 'im/v1/messages?receive_id_type=open_id';
+    const data = await this.call(path, 'POST', {
+      ...(!replyTo && { receive_id: openId.parse(recipient) }), uuid: messageUuid(key),
+      msg_type: 'interactive', content: JSON.stringify(card),
+    });
+    return z.string().min(1).parse(data.message_id);
+  }
+
+  async updateCard(messageId: string, card: object) {
+    requireBusinessWrites();
+    await this.call('im/v1/messages/' + encodeURIComponent(messageId), 'PATCH', { content: JSON.stringify(card) });
+  }
+
   async send(recipient: string, key: string, message: Message) {
+    requireBusinessWrites();
     const data = await this.call('im/v1/messages?receive_id_type=open_id', 'POST', {
       receive_id: openId.parse(recipient),
       uuid: messageUuid(key),
