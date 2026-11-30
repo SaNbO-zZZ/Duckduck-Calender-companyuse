@@ -10,7 +10,19 @@ ALTER TABLE calendar_submission
   ADD COLUMN base_sync_error text, ADD COLUMN base_synced_at timestamptz,
   ADD COLUMN base_lease_until timestamptz NOT NULL DEFAULT '-infinity';
 
-ALTER TABLE calendar_submission ALTER COLUMN supabase_primary SET DEFAULT true;
+-- The previous Production version can still finish requests during the rollout.
+-- New writers explicitly set supabase_primary=true. Legacy writers own their IM delivery.
+CREATE FUNCTION registration_legacy_mirror() RETURNS trigger LANGUAGE plpgsql SET search_path=public,pg_temp AS $$
+BEGIN
+  IF NOT NEW.supabase_primary AND NEW.revision=1 THEN
+    NEW.base_sync_state := CASE
+      WHEN NEW.record_state <> 'created' OR NEW.record_id IS NULL THEN 'failed'
+      WHEN NEW.base_status_synced IS FALSE THEN 'pending' ELSE 'synced' END;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER legacy_mirror BEFORE INSERT OR UPDATE OF record_state,base_status_synced ON calendar_submission
+FOR EACH ROW EXECUTE FUNCTION registration_legacy_mirror();
 
 -- Unconfirmed historical attempts must never be promoted into successful registrations.
 UPDATE calendar_submission SET base_sync_state = CASE
@@ -49,27 +61,28 @@ CREATE TABLE registration_notice (
 CREATE INDEX notice_retry ON registration_notice(available_at) WHERE sent_at IS NULL;
 CREATE FUNCTION registration_changed() RETURNS trigger LANGUAGE plpgsql SET search_path=public,pg_temp AS $$
 BEGIN
-  IF NEW.record_state <> 'created' THEN RETURN NEW; END IF;
+  IF NEW.record_state <> 'created' OR (NOT NEW.supabase_primary AND NEW.record_id IS NULL) THEN RETURN NEW; END IF;
   IF NEW.status='active' THEN
     UPDATE feishu_users SET default_mentor_open_id=NEW.mentor WHERE open_id=NEW.applicant;
   END IF;
+  IF NOT NEW.supabase_primary AND NEW.revision=1 THEN RETURN NEW; END IF;
   INSERT INTO registration_notice(submission_id,revision,recipient,snapshot)
     SELECT DISTINCT NEW.id,NEW.revision,r,to_jsonb(NEW) FROM unnest(ARRAY[NEW.mentor,NEW.hr]) r;
   RETURN NEW;
 END $$;
-CREATE TRIGGER registration_after_change AFTER INSERT OR UPDATE OF revision ON calendar_submission
+CREATE TRIGGER registration_after_change AFTER INSERT OR UPDATE OF revision,record_state ON calendar_submission
 FOR EACH ROW EXECUTE FUNCTION registration_changed();
 
 CREATE FUNCTION claim_registration_sync(p_id uuid) RETURNS SETOF calendar_submission
 LANGUAGE sql SET search_path=public,pg_temp AS $$
  UPDATE calendar_submission SET base_sync_attempts=base_sync_attempts+1,base_lease_until=now()+interval '2 minutes'
- WHERE id=p_id AND base_sync_state='pending' AND base_lease_until<=now() RETURNING *
+ WHERE id=p_id AND record_state='created' AND (supabase_primary OR record_id IS NOT NULL) AND base_sync_state='pending' AND base_lease_until<=now() RETURNING *
 $$;
 ALTER TABLE calendar_runtime_cache ENABLE ROW LEVEL SECURITY;
 ALTER TABLE feishu_bot_event ENABLE ROW LEVEL SECURITY;
 ALTER TABLE registration_notice ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON calendar_runtime_cache,feishu_bot_event,registration_notice FROM PUBLIC,anon,authenticated;
 GRANT SELECT,INSERT,UPDATE,DELETE ON calendar_runtime_cache,feishu_bot_event,registration_notice TO service_role;
-REVOKE ALL ON FUNCTION claim_registration_sync(uuid),registration_changed() FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION claim_registration_sync(uuid),registration_changed(),registration_legacy_mirror() FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION claim_registration_sync(uuid) TO service_role;
 COMMIT;
