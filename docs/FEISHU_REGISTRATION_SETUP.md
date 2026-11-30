@@ -2,6 +2,8 @@
 
 适用于 Supabase 主库版本。操作人需要能够管理原飞书企业自建应用、原多维表格和目标 Vercel 项目。正式迁移、生产部署、应用发布和员工通知按项目切流清单分别批准。
 
+2026-11-30 生产 SQL 已执行。负责正式 Vercel 部署的同事请直接使用[生产环境配置与部署操作单](VERCEL_PRODUCTION_REGISTRATION.md)，其中记录了部署提交、变量来源、匿名探测、生产数据和权限复核结果。
+
 ## 一、准备数据与服务端配置
 
 1. 在隔离库先应用现有迁移，再应用 `supabase/migrations/20261130000100_registration_bot.sql`。新迁移在一个事务内执行。在隔离 PostgreSQL 可用 `tests/registration-bot.sql` 检查权限、默认 Mentor、知会任务与同步租约。
