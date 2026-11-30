@@ -274,21 +274,24 @@ export async function dispatchBot(api: Feishu, e: BotEvent): Promise<Card | unde
     force = false;
   if (e.menu) {
     s = localSlots('', e.at, names);
+    force = true;
+    hint = '请选择日期、时间和 Mentor，点击「确认登记」后生效。';
     if (e.menu === 'quick_late') {
       s.intent = 'late';
       const [day, clock] = time(e.at + 3600000).split(' ');
       s.arrivalDate = day;
       s.arrivalTime = clock;
       if (day !== beijingDate(e.at) || clock <= '10:00') {
-        force = true;
         hint = '默认到达时间跨日或不晚于 10:00，请重新确认日期和到达时间。';
         if (clock <= '10:00') s.arrivalTime = '10:01';
       }
-    } else if (e.menu === 'quick_early') s.intent = 'early';
-    else if (Object.hasOwn(menuType, e.menu)) {
+    } else if (e.menu === 'quick_early') {
+      s.intent = 'early';
+      [s.startDate, s.startTime] = time(e.at).split(' ');
+      hint = '请选择离开日期、时间和 Mentor。确认后登记至所选日期的 24:00。';
+    } else if (Object.hasOwn(menuType, e.menu)) {
       s.intent = 'leave';
       s.leaveType = menuType[e.menu as keyof typeof menuType];
-      force = true;
     } else return;
   } else {
     s = await parseMessage(e.text || '', {
@@ -351,10 +354,6 @@ export async function dispatchBot(api: Feishu, e: BotEvent): Promise<Card | unde
       slots: s,
     };
     if (s.intent === 'early' && !s.startTime && s.startDate) force = true;
-    if (!force && !mentor && e.menu && s.intent !== 'leave') {
-      d.onlyMentor = true;
-      hint = '首次登记请选择 Mentor，以后会自动带入。';
-    }
     try {
       response = force || !mentor ? await formCard(e.id, d, people, hint) : await commit(api, d);
     } catch (err) {

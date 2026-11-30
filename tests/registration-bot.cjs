@@ -205,18 +205,30 @@ test('menu registration, one-time mentor choice, each leave form, revision and o
       action: { value: button.behaviors[0].value },
     });
   const first = await menu('quick_late');
-  assert.deepEqual(
-    first.body.elements.at(-1).elements.map((x) => x.tag),
-    ['select_static', 'button'],
-  );
-  await assert.rejects(submit(first, { mentorId: mentor }, hr), { status: 403 });
-  await submit(first, { mentorId: mentor });
+  const lateFields = first.body.elements.at(-1).elements;
+  assert.equal(lateFields.find((f) => f.name === 'arrivalDate').initial_date, '2026-12-02');
+  assert.equal(lateFields.find((f) => f.name === 'arrivalTime').initial_time, '11:20');
+  assert.equal(tables.calendar_submission.length, 0);
+  const lateValues = { mentorId: mentor, arrivalDate: '2026-12-02', arrivalTime: '11:20' };
+  await assert.rejects(submit(first, lateValues, hr), { status: 403 });
+  await submit(first, lateValues);
   assert.equal(users[0].default_mentor_open_id, mentor);
   assert.equal(tables.calendar_submission[0].end_ms, at + 3600000);
+  const early = await menu('quick_early');
   await menu('quick_early');
+  await menu('quick_late');
+  assert.equal(tables.calendar_submission.length, 1);
+  const earlyFields = early.body.elements.at(-1).elements;
+  assert.equal(earlyFields.find((f) => f.name === 'startDate').initial_date, '2026-12-02');
+  assert.equal(earlyFields.find((f) => f.name === 'startTime').initial_time, '10:20');
+  assert.equal(earlyFields.find((f) => f.name === 'mentorId').initial_option, mentor);
+  const earlyValues = { mentorId: mentor, startDate: '2026-12-04', startTime: '17:30' };
+  await submit(early, earlyValues);
+  await submit(early, earlyValues);
+  assert.equal(tables.calendar_submission.length, 2);
   assert.deepEqual(
     [tables.calendar_submission[1].start_ms, tables.calendar_submission[1].end_ms],
-    [at, Date.parse('2026-12-03T00:00:00+08:00')],
+    [Date.parse('2026-12-04T17:30:00+08:00'), Date.parse('2026-12-05T00:00:00+08:00')],
   );
   for (const when of ['08:50', '23:30'])
     assert.match(
