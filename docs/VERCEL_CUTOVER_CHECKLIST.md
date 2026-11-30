@@ -74,3 +74,7 @@ Step 1 核验的只读 Production 部署为 `dpl_CTjz9KkRMvjXkv4WWarvkmyFprDK`�
 ## 2026-11-30　机器人登记与主库切换
 
 生产数据库已在单一事务迁移，13 张原应用表的旧字段及 16 张表的权限已复核。正式域名仍在 11 月 25 日部署。持有正式 Vercel 项目的同事按[生产环境配置与部署操作单](VERCEL_PRODUCTION_REGISTRATION.md)构建、切换并反馈部署 ID；再由应用管理员保存飞书事件与卡片 URL、发布版本。两张原表的记录列表可读，搜索仍受月度额度限制；12 月 1 日恢复后复跑对账并核对待发任务。
+
+北京时间 2026-11-30 19:00，Chrome Dashboard 已将固定提交 `1e2d9e6` 的 [Production 部署](https://vercel.com/sa-nb-o/ducky-calendar/Hw5tSwcsNS31vuFudTp2Mag8w5VJ) 切为 Current。正式域名回读 ID 为 `dpl_Hw5tSwcsNS31vuFudTp2Mag8w5VJ`，上一部署为 `dpl_9wTLP9xQwbXKgoCLBasdQ81qbQzT`。9 个函数包含 /api/feishu。首页 200，两条匿名错误签名探测均返回预期 JSON 及 403。飞书后台发布及后续验收见[工作主文档](鸭鸭日历工作主文档.md)。
+
+飞书企业应用 1.0.6 已发布。事件与卡片地址已分别回读，生产日志记录两次加密握手均为 200。菜单、消息、卡片订阅及悬浮菜单已保存。12 月 1 日额度恢复后复核两张原表、补偿同步、电脑及手机真机登记闭环，并补写飞书更新日志。
