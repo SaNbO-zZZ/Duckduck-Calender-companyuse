@@ -106,3 +106,25 @@ test('missing NMC description keeps usable wind and temperature, without claimin
   const w = await hefeiWeather();
   assert.deepEqual([w.available, w.description, w.temperature, w.cloudCover, w.windDir], [false, '暖晴', 17.1, 0.12, -1]);
 });
+
+test('public holiday searches coalesce by month and recover after expiry or failure', async (t) => {
+  const { holidays } = require('../dist/auth/lib/calendar-reads');
+  let now = Date.UTC(2030, 0, 1), calls = 0, fail = false;
+  t.mock.method(Date, 'now', () => now);
+  const api = { search: async () => {
+    calls++;
+    if (fail) throw new Error('upstream');
+    return [];
+  } };
+  await Promise.all([holidays(api, '2030-01'), holidays(api, '2030-01')]);
+  await holidays(api, '2030-01');
+  assert.equal(calls, 1);
+  await holidays(api, '2030-02');
+  assert.equal(calls, 2);
+  now += 3600000;
+  fail = true;
+  await assert.rejects(holidays(api, '2030-01'), /upstream/);
+  fail = false;
+  await holidays(api, '2030-01');
+  assert.equal(calls, 4);
+});

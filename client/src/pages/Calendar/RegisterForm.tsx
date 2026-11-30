@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { axiosForBackend } from '../../lib/client';
+import { axiosForBackend, useResource } from '../../lib/client';
 import { isAxiosError } from 'axios';
 import { PersonSelect, PersonName } from '../../lib/client';
 
@@ -68,21 +68,29 @@ const schema = z.object({
 });
 type Values = z.infer<typeof schema>;
 export const title = { leave: '请假 / 出差知会', late: '英雄总是最后才到', early: '我先去拯救世界了' };
-export function RegisterForm({
-  actor,
-  kind,
-  config,
-  onDone,
-  onClose,
-  onBusy,
-}: {
+interface RegisterFormProps {
   actor: string;
   kind: RegistrationKind;
-  config: CalendarConfig;
   onDone: () => void;
   onClose: () => void;
   onBusy: (value: boolean) => void;
-}) {
+}
+
+export function RegisterForm(props: RegisterFormProps) {
+  const [attempt, retry] = useState(0);
+  const config = useResource<CalendarConfig>('/api/calendar/config', attempt);
+  if (config.data) return <RegistrationFields {...props} config={config.data} />;
+  return (
+    <p role="status">
+      {config.error || '正在读取人事配置…'}
+      {config.error && <Button type="button" onClick={() => retry(i => i + 1)}>重试</Button>}
+    </p>
+  );
+}
+
+function RegistrationFields({
+  actor, kind, config, onDone, onClose, onBusy,
+}: RegisterFormProps & { config: CalendarConfig }) {
   const [receipt] = useState(() => pendingRegistration(actor, kind, () => window.localStorage));
   const [initial] = useState(() => {
     try { return { id: receipt.read(), error: '' }; }

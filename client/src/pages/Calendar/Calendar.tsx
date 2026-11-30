@@ -32,7 +32,6 @@ import {
 import { beijingDate } from '../../../../shared/duty-calendar';
 import type {
   CalendarData,
-  CalendarConfig,
   WeatherData,
   RegistrationKind,
 } from '../../../../shared/api.interface';
@@ -83,6 +82,7 @@ export default function Calendar() {
   const [month, setMonth] = useState(today.slice(0, 7)),
     [date, setDate] = useState(today);
   const [rev, refresh] = useState(0),
+    [settingsRev, refreshSettings] = useState(0),
     [weatherRev, refreshWeather] = useState(0),
     [kind, setKind] = useState<RegistrationKind | null>(null),
     [busy, setBusy] = useState(false);
@@ -97,16 +97,15 @@ export default function Calendar() {
       '/api/calendar/month?month=' + month,
       rev,
     ),
-    cfg = useResource<CalendarConfig>('/api/calendar/config', rev),
     liveWeather = useResource<WeatherData>(
       '/api/calendar/weather',
       weatherRev,
     ).data,
-    settings = useResource<ThemeRow[]>('/api/festivals', rev);
+    settings = useResource<ThemeRow[]>('/api/festivals', settingsRev);
   useEffect(() => {
     const clock = setInterval(() => setNow(Date.now()), 15000),
       r = setInterval(() => {
-        if (!document.hidden) refresh((i) => i + 1);
+        if (!document.hidden) refreshSettings((i) => i + 1);
       }, 120000),
       w = setInterval(() => refreshWeather((i) => i + 1), 300000);
     return () => {
@@ -115,6 +114,22 @@ export default function Calendar() {
       clearInterval(w);
     };
   }, []);
+  useEffect(() => {
+    // Browsing another month, retrying or saving a registration starts a fresh interval.
+    const loadedAt = Date.now();
+    const reload = () => {
+      if (!document.hidden) refresh((i) => i + 1);
+    };
+    const onVisible = () => {
+      if (Date.now() - loadedAt >= 120000) reload();
+    };
+    const timer = setInterval(reload, 600000);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [month, rev]);
   const time =
     atmosphere.time === '实时' && preview
       ? preview.night
@@ -416,7 +431,7 @@ export default function Calendar() {
           setAtmosphere((a) => ({ ...a, time: '实时' }));
         }}
         rows={settings.data || []}
-        onSaved={() => refresh((i) => i + 1)}
+        onSaved={() => refreshSettings((i) => i + 1)}
       />
       <Dialog
         open={!!kind}
@@ -435,18 +450,15 @@ export default function Calendar() {
                   : '请假或出差前，给 Mentor 和人事捎个信。'}
             </DialogDescription>
           </DialogHeader>
-          {kind && cfg.data ? (
+          {kind && (
             <RegisterForm
               key={user.open_id + kind}
               actor={user.open_id}
               kind={kind}
-              config={cfg.data}
               onDone={registrationDone}
               onBusy={setBusy}
               onClose={() => setKind(null)}
             />
-          ) : (
-            <p role="status">{cfg.error || '正在读取人事配置…'}</p>
           )}
         </DialogContent>
       </Dialog>

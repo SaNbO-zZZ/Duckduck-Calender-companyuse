@@ -22,8 +22,7 @@ function bounds(month: string | null) {
 function dateCondition(field_name: string, operator: string, ms: number) {
   return { field_name, operator, value: ['ExactDate', String(ms)] };
 }
-export async function holidays(api: Feishu, month: string | null) {
-  const { start, end } = bounds(month);
+async function readHolidays(api: Feishu, start: number, end: number) {
   const rows = await api.search(
     tables.holiday,
     ['日期', '节日名', '类型'],
@@ -37,6 +36,26 @@ export async function holidays(api: Feishu, month: string | null) {
       type: z.string().parse(fields['类型']),
     }));
 }
+// Only the public holiday fields are shared within a warm function instance.
+const holidayCache = new Map<number, {
+  expires: number;
+  result: ReturnType<typeof readHolidays>;
+}>();
+
+export function holidays(api: Feishu, month: string | null) {
+  const { start, end } = bounds(month);
+  const cached = holidayCache.get(start);
+  if (cached && cached.expires > Date.now()) return cached.result;
+  holidayCache.delete(start);
+  if (holidayCache.size >= 12) holidayCache.delete(holidayCache.keys().next().value!);
+  const result = readHolidays(api, start, end).catch((error: unknown) => {
+    if (holidayCache.get(start)?.result === result) holidayCache.delete(start);
+    throw error;
+  });
+  holidayCache.set(start, { result, expires: Date.now() + 3600000 });
+  return result;
+}
+
 async function events(api: Feishu, start: number, end: number, people: Map<string, CalendarPerson>) {
   const output: CalendarEvent[] = [];
   for (const [table, typeField] of [
