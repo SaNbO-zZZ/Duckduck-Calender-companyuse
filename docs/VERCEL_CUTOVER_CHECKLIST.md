@@ -78,3 +78,5 @@ Step 1 核验的只读 Production 部署为 `dpl_CTjz9KkRMvjXkv4WWarvkmyFprDK`�
 北京时间 2026-11-30 19:00，Chrome Dashboard 已将固定提交 `1e2d9e6` 的 [Production 部署](https://vercel.com/sa-nb-o/ducky-calendar/Hw5tSwcsNS31vuFudTp2Mag8w5VJ) 切为 Current。正式域名回读 ID 为 `dpl_Hw5tSwcsNS31vuFudTp2Mag8w5VJ`，上一部署为 `dpl_9wTLP9xQwbXKgoCLBasdQ81qbQzT`。9 个函数包含 /api/feishu。首页 200，两条匿名错误签名探测均返回预期 JSON 及 403。飞书后台发布及后续验收见[工作主文档](鸭鸭日历工作主文档.md)。
 
 飞书企业应用 1.0.6 已发布。事件与卡片地址已分别回读，生产日志记录两次加密握手均为 200。菜单、消息、卡片订阅及悬浮菜单已保存。12 月 1 日额度恢复后复核两张原表、补偿同步、电脑及手机真机登记闭环，并补写飞书更新日志。
+
+北京时间 19:45 已回读确认表单修复部署 `dpl_AZ8N5prZ7oPCDy6mfSWw8iWRKhdG` 为 Current，运行提交 `70f43e9`，上一部署为 `dpl_Hw5tSwcsNS31vuFudTp2Mag8w5VJ`。晚到、早退仅在提交表单时登记。桌面和手机已见菜单。飞书 IM 日志证实发送接口返回 99991403。额度恢复后，从菜单投递表单开始完成真机验收。测试批次已撤销，补偿时应跳过该批次已停止的知会和测试回执。
