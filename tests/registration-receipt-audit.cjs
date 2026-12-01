@@ -10,6 +10,11 @@ test('receipt audit distinguishes missing keys, duplicate keys, people and notif
     '人事': [{ id: 'hr' }], '通知状态': '已发送' };
   const record = { table: tables.leave, record_id: 'record1', fields };
   assert.equal(compareRegistrations([receipt], [record]).matched, 1);
+  const suppressed = { ...receipt, mentor_state: 'suppressed', hr_state: 'suppressed' };
+  assert.equal(compareRegistrations([suppressed], [record]).notificationMismatch, 1);
+  assert.equal(compareRegistrations([suppressed], [
+    { ...record, fields: { ...fields, '通知状态': '已停止' } },
+  ]).matched, 1);
   const report = compareRegistrations([receipt, { ...receipt, record_id: 'absent' }], [
     { ...record, fields: { ...fields, Mentor: [], '通知状态': '发送中' } },
     { ...record, record_id: 'record2' },

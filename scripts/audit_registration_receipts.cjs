@@ -38,7 +38,8 @@ function compareRegistrations(receipts, records) {
       .every(([name, id]) => id && Array.isArray(fields[name]) && fields[name].length === 1 && fields[name][0]?.id === id);
     const states = [row.mentor_state, row.hr_state];
     const pending = states.some(s => ['pending', 'sending'].includes(s));
-    const expected = pending ? '发送中' : states.every(s => s === 'sent') ? '已发送' : '待核对';
+    const expected = pending ? '发送中' : states.every(s => s === 'sent') ? '已发送'
+      : states.every(s => s === 'suppressed') ? '已停止' : '待核对';
     const statusMatches = fieldText(fields['通知状态']) === expected;
     if (pending) counts.unfinished++;
     if (!keyMatches) counts.keyMismatch++;

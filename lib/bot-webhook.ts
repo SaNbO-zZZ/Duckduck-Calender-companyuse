@@ -6,44 +6,56 @@ import { Feishu, openId } from './feishu-platform.js';
 import { dispatchBot, type BotEvent, type Card } from './feishu-bot.js';
 
 const hash = (s: string) => createHash('sha256').update(s).digest();
-const denied = () => new HttpError(403, '回调身份校验失败。');
+function denied(stage: string) {
+  // Only fixed stage names reach logs. Never include the request, headers or validator input.
+  console.warn('Feishu callback rejected: ' + stage);
+  return new HttpError(403, '回调身份校验失败。');
+}
 export function authenticate(raw: string, headers: Headers) {
   const secret = setting('FEISHU_ENCRYPT_KEY');
   const token = setting('FEISHU_VERIFICATION_TOKEN');
   const timestamp = headers.get('x-lark-request-timestamp'),
     nonce = headers.get('x-lark-request-nonce');
   const signature = headers.get('x-lark-signature');
-  const signed = !!(
-    timestamp &&
-    nonce &&
-    signature &&
-    /^\d+$/.test(timestamp) &&
-    Math.abs(Date.now() / 1000 - Number(timestamp)) < 300 &&
-    timingSafeEqual(hash(hash(timestamp + nonce + secret + raw).toString('hex')), hash(signature))
-  );
-  if (signature && !signed) throw denied();
+  if (signature) {
+    if (!timestamp || !nonce) throw denied('signature headers');
+    if (!/^\d+$/.test(timestamp) || Math.abs(Date.now() / 1000 - Number(timestamp)) >= 300)
+      throw denied('timestamp');
+    const expected = hash(timestamp + nonce + secret + raw).toString('hex');
+    if (!timingSafeEqual(hash(expected), hash(signature))) throw denied('signature digest');
+  }
+  let stage = 'encrypted envelope';
   try {
     const box = JSON.parse(raw);
     const bytes = Buffer.from(z.string().min(32).parse(box.encrypt), 'base64');
+    stage = 'decryption';
     const cipher = createDecipheriv('aes-256-cbc', hash(secret), bytes.subarray(0, 16));
     const data = JSON.parse(
       Buffer.concat([cipher.update(bytes.subarray(16)), cipher.final()]).toString('utf8'),
     );
     const challenge = data.type === 'url_verification';
-    if (
-      (!challenge && !signed) ||
-      !timingSafeEqual(hash(token), hash(challenge ? data.token : data.header.token))
-    )
-      throw denied();
-    if (challenge) return { challenge: z.string().min(1).parse(data.challenge) };
-    if (
-      data.header.app_id !== setting('FEISHU_APP_ID') ||
-      data.header.tenant_key !== setting('FEISHU_TENANT_KEY')
-    )
-      throw denied();
+    stage = 'signature missing';
+    if (!challenge && !signature) throw denied(stage);
+    stage = 'verification token';
+    if (!timingSafeEqual(hash(token), hash(challenge ? data.token : data.header.token)))
+      throw denied(stage);
+    if (challenge) {
+      stage = 'challenge shape';
+      return { challenge: z.string().min(1).parse(data.challenge) };
+    }
+    if (data.header.app_id !== setting('FEISHU_APP_ID')) throw denied('application');
+    if (data.header.tenant_key !== setting('FEISHU_TENANT_KEY')) throw denied('tenant');
+    stage = 'event shape';
     return { event: normalize(data.header, data.event) };
-  } catch {
-    throw denied();
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    if (error instanceof z.ZodError && stage === 'event shape') {
+      const fields = ['name','value','form_value','context','open_message_id','operator','open_id',
+        'create_time','event_id','event_type'];
+      const field = error.issues[0]?.path.at(-1);
+      if (typeof field === 'string' && fields.includes(field)) stage += ' ' + field;
+    }
+    throw denied(stage);
   }
 }
 const headerSchema = z.object({

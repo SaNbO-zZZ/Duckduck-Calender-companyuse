@@ -109,6 +109,7 @@ export async function syncSubmissionToBitable(api: Feishu, submissionId: string)
       if (matches.length > 1) throw new HttpError(409, '登记编号对应多条台账记录。');
       record = matches[0]?.record_id;
     }
+    const states = [row.mentor_state, row.hr_state];
     const fields = {
       登记编号: row.request_key,
       申请人: [{ id: row.applicant }],
@@ -118,9 +119,11 @@ export async function syncSubmissionToBitable(api: Feishu, submissionId: string)
       结束时间: row.end_ms,
       状态: row.status === 'cancelled' ? '已撤销' : '已登记',
       通知状态:
-        row.hr_state === 'sent' && row.mentor_state === 'sent'
+        states.every((state) => state === 'suppressed')
+          ? '已停止'
+          : states.every((state) => state === 'sent')
           ? '已发送'
-          : [row.mentor_state, row.hr_state].includes('pending_review')
+          : states.includes('pending_review')
             ? '待核对'
             : '发送中',
       ...(row.kind === 'leave'
