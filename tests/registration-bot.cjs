@@ -29,7 +29,7 @@ const actor = 'ou_Applicant',
   mentor = 'ou_Mentor',
   hr = 'ou_Hr';
 const at = Date.parse('2026-12-02T10:20:00+08:00');
-function encrypted(data) {
+function encrypted(data, stamp = String(Math.floor(Date.now() / 1000))) {
   const iv = randomBytes(16),
     key = process.env.FEISHU_ENCRYPT_KEY;
   const cipher = createCipheriv('aes-256-cbc', createHash('sha256').update(key).digest(), iv);
@@ -42,8 +42,7 @@ function encrypted(data) {
     null,
     1,
   );
-  const stamp = String(Math.floor(Date.now() / 1000)),
-    nonce = randomUUID();
+  const nonce = randomUUID();
   return new Request('https://fixture.example/api/feishu/events', {
     method: 'POST',
     body: raw,
@@ -117,6 +116,27 @@ test('signed raw bytes, encrypted challenge, identity and read-only gate', async
   await assert.rejects(createRegistration({}, actor, form()), { status: 403 });
   await assert.rejects(delivery.compensate({}), { status: 403 });
   assert.equal(network.mock.callCount(), 0);
+});
+
+test('card signatures use the original timestamp at each Unix precision and reject replay', async () => {
+  const payload = envelope('card.action.trigger', {
+    operator: { open_id: actor }, context: { open_message_id: 'om_fixture' },
+    action: { name: 'submit_registration_fixture', form_value: {} },
+  });
+  const now = String(Date.now());
+  for (const stamp of [now.slice(0, 10), now, now + '456', now + '456789']) {
+    const req = encrypted(payload, stamp);
+    assert.equal(authenticate(await req.text(), req.headers).event.type, 'card.action.trigger');
+  }
+  for (const stamp of [String(Date.now() - 301_000), String(Date.now() + 301_000) + '000', now + '1']) {
+    const req = encrypted(payload, stamp);
+    const raw = await req.text();
+    assert.throws(() => authenticate(raw, req.headers), { status: 403 });
+  }
+  const altered = encrypted(payload, now);
+  altered.headers.set('x-lark-request-timestamp', now + '000');
+  const raw = await altered.text();
+  assert.throws(() => authenticate(raw, altered.headers), { status: 403 });
 });
 
 test('concurrent event delivery acknowledges once and group mentions route privately', async (t) => {

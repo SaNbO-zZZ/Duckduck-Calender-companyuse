@@ -19,8 +19,10 @@ export function authenticate(raw: string, headers: Headers) {
   const signature = headers.get('x-lark-signature');
   if (signature) {
     if (!timestamp || !nonce) throw denied('signature headers');
-    if (!/^\d+$/.test(timestamp) || Math.abs(Date.now() / 1000 - Number(timestamp)) >= 300)
-      throw denied('timestamp');
+    // Compare Unix epochs at millisecond precision. Sign the exact original header below.
+    if (!/^\d{10}(?:\d{3}){0,3}$/.test(timestamp)) throw denied('timestamp format');
+    const signedAt = Number(timestamp.padEnd(13, '0').slice(0, 13));
+    if (Math.abs(Date.now() - signedAt) >= 300_000) throw denied('timestamp outside window');
     const expected = hash(timestamp + nonce + secret + raw).toString('hex');
     if (!timingSafeEqual(hash(expected), hash(signature))) throw denied('signature digest');
   }
