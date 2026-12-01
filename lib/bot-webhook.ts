@@ -11,21 +11,38 @@ function denied(stage: string) {
   console.warn('Feishu callback rejected: ' + stage);
   return new HttpError(403, '回调身份校验失败。');
 }
+// Fetch joins repeated header fields with a comma. A repeated identical value is unambiguous.
+function signedHeader(headers: Headers, name: string) {
+  const raw = headers.get(name);
+  if (!raw?.includes(',')) return raw;
+  const parts = raw.split(',').map((part) => part.trim());
+  return parts.every((part) => part === parts[0]) ? parts[0] : raw;
+}
+function unixMillis(stamp: unknown) {
+  const text = typeof stamp === 'string' || typeof stamp === 'number' ? String(stamp) : '';
+  return /^\d{10}(?:\d{3}){0,3}$/.test(text) ? Number(text.padEnd(13, '0').slice(0, 13)) : null;
+}
+function checkFresh(ms: number) {
+  if (Math.abs(Date.now() - ms) >= 300_000) throw denied('timestamp outside window');
+}
 export function authenticate(raw: string, headers: Headers) {
   const secret = setting('FEISHU_ENCRYPT_KEY');
   const token = setting('FEISHU_VERIFICATION_TOKEN');
-  const timestamp = headers.get('x-lark-request-timestamp'),
-    nonce = headers.get('x-lark-request-nonce');
-  const signature = headers.get('x-lark-signature');
+  const timestamp = signedHeader(headers, 'x-lark-request-timestamp'),
+    nonce = signedHeader(headers, 'x-lark-request-nonce');
+  const signature = signedHeader(headers, 'x-lark-signature');
   if (signature) {
     if (!timestamp || !nonce) throw denied('signature headers');
-    // Compare Unix epochs at millisecond precision. Sign the exact original header below.
-    if (!/^\d{10}(?:\d{3}){0,3}$/.test(timestamp)) throw denied('timestamp format');
-    const signedAt = Number(timestamp.padEnd(13, '0').slice(0, 13));
-    if (Math.abs(Date.now() - signedAt) >= 300_000) throw denied('timestamp outside window');
+    // Feishu signs the original header text, independently of its timestamp representation.
     const expected = hash(timestamp + nonce + secret + raw).toString('hex');
-    if (!timingSafeEqual(hash(expected), hash(signature))) throw denied('signature digest');
+    if (!timingSafeEqual(hash(expected), hash(signature))) {
+      if (signature.includes(',') || nonce.includes(',') || timestamp.includes(','))
+        throw denied('signature digest with combined header');
+      throw denied('signature digest');
+    }
   }
+  const transportTime = unixMillis(timestamp);
+  if (signature && transportTime !== null) checkFresh(transportTime);
   let stage = 'encrypted envelope';
   try {
     const box = JSON.parse(raw);
@@ -42,11 +59,19 @@ export function authenticate(raw: string, headers: Headers) {
     if (!timingSafeEqual(hash(token), hash(challenge ? data.token : data.header.token)))
       throw denied(stage);
     if (challenge) {
+      if (signature && transportTime === null) throw denied('challenge timestamp');
       stage = 'challenge shape';
       return { challenge: z.string().min(1).parse(data.challenge) };
     }
     if (data.header.app_id !== setting('FEISHU_APP_ID')) throw denied('application');
     if (data.header.tenant_key !== setting('FEISHU_TENANT_KEY')) throw denied('tenant');
+    if (transportTime === null) {
+      // Card callbacks also carry a creation epoch inside the signed, encrypted body.
+      if (data.header.event_type !== 'card.action.trigger') throw denied('event timestamp');
+      const created = unixMillis(data.header.create_time);
+      if (created === null) throw denied('card creation timestamp');
+      checkFresh(created);
+    }
     stage = 'event shape';
     return { event: normalize(data.header, data.event) };
   } catch (error) {
@@ -92,7 +117,7 @@ function normalize(header: unknown, event: unknown): BotEvent | undefined {
         context: z.object({ open_message_id: z.string().min(1) }),
         action: z.object({
           name: z.string().optional(),
-          value: z.record(z.string(), z.unknown()).optional(),
+          value: z.union([z.record(z.string(), z.unknown()), z.string()]).nullish(),
           form_value: z.record(z.string(), z.unknown()).optional(),
         }),
       })
@@ -101,7 +126,10 @@ function normalize(header: unknown, event: unknown): BotEvent | undefined {
       ...base,
       actor: e.operator.open_id,
       messageId: e.context.open_message_id,
-      action: e.action,
+      action: {
+        ...e.action,
+        value: typeof e.action.value === 'object' && e.action.value !== null ? e.action.value : undefined,
+      },
     };
   }
   if (h.event_type !== 'im.message.receive_v1') return;

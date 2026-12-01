@@ -139,6 +139,34 @@ test('card signatures use the original timestamp at each Unix precision and reje
   assert.throws(() => authenticate(raw, altered.headers), { status: 403 });
 });
 
+test('opaque signed card timestamps require a fresh authenticated callback creation time', async () => {
+  const data = envelope('card.action.trigger', {
+    operator: { open_id: actor }, context: { open_message_id: 'om_fixture' },
+    action: { name: 'submit_registration_fixture', value: '', form_value: {} },
+  });
+  data.header.create_time = String(Date.now()) + '123';
+  const signed = encrypted(data, new Date().toISOString());
+  assert.equal(authenticate(await signed.text(), signed.headers).event.action.name, 'submit_registration_fixture');
+  for (const time of ['', '0', String(Date.now() - 301_000) + '000', String(Date.now() + 301_000)]) {
+    data.header.create_time = time;
+    const req = encrypted(data, 'opaque');
+    const raw = await req.text();
+    assert.throws(() => authenticate(raw, req.headers), { status: 403 });
+  }
+});
+
+test('identical repeated signature headers verify once and conflicting signatures are refused', async () => {
+  const data = envelope('im.message.receive_v1', { sender: { sender_type: 'app' },
+    message: { message_type: 'text', chat_type: 'p2p' } });
+  const req = encrypted(data);
+  for (const header of ['x-lark-request-timestamp', 'x-lark-request-nonce', 'x-lark-signature'])
+    req.headers.append(header, req.headers.get(header));
+  const raw = await req.text();
+  assert.equal(authenticate(raw, req.headers).event, undefined);
+  req.headers.append('x-lark-signature', 'different');
+  assert.throws(() => authenticate(raw, req.headers), { status: 403 });
+});
+
 test('concurrent event delivery acknowledges once and group mentions route privately', async (t) => {
   const { tables } = setup(t);
   const send = t.mock.method(Feishu.prototype, 'sendCard', async () => 'om_card');
