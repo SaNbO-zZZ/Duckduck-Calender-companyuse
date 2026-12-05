@@ -13,6 +13,10 @@
       "destination": "/api/calendar?route=:route"
     },
     {
+      "source": "/api/internal/agent/calendar/:route+",
+      "destination": "/api/internal/agent/calendar?route=:route"
+    },
+    {
       "source": "/api/duty/:route+",
       "destination": "/api/duty?route=:route"
     },
