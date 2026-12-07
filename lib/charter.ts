@@ -63,14 +63,14 @@ export function splitCharter(raw: unknown[], revision: number) {
       .join('')
       .trim();
   }
-  function visit(id: string, depth: number) {
+  function visit(id: string, depth: number, listDepth = 0) {
     const b = map.get(id);
     if (!b || depth > 32) throw new HttpError(422, '公约章节结构不完整。');
     const n = b.block_type,
       heading = n >= 3 && n <= 11,
       key = heading ? 'heading' + (n - 2) : { 2: 'text', 12: 'bullet', 13: 'ordered', 17: 'todo' }[n];
     if ([19, 24, 25, 32].includes(n)) {
-      for (const child of b.children || []) visit(child, depth + 1);
+      for (const child of b.children || []) visit(child, depth + 1, listDepth);
       if (n === 19 && current) current.is_pinned = true;
       return;
     }
@@ -97,18 +97,21 @@ export function splitCharter(raw: unknown[], revision: number) {
         lines.push('| ' + cells.slice(i, i + columns).join(' | ') + ' |');
         if (!i) lines.push('| ' + Array(columns).fill('---').join(' | ') + ' |');
       }
-      current.markdown_content += '\n\n' + lines.join('\n');
+      current.markdown_content += (current.markdown_content ? '\n\n' : '') + lines.join('\n');
       return;
     }
     if (!key) throw new HttpError(422, '公约含暂未支持的内容块，请核对原文。');
     const data = rich.parse(b[key]);
     const line = markdown(b[key]);
+    let startedSection = false;
+    let plain = '';
     if (!current || (!depth && (heading || n === 13))) {
-      const seq = sections.length + 1,
-        plain = data.elements
-          .map((e) => e.text_run?.content)
-          .join('')
-          .trim();
+      startedSection = true;
+      const seq = sections.length + 1;
+      plain = data.elements
+        .map((e) => e.text_run?.content)
+        .join('')
+        .trim();
       const title = plain.replace(/[:：]$/, '').split(/[，。；]/)[0] || '公约正文';
       current = {
         slug: version + '-' + id,
@@ -123,7 +126,10 @@ export function splitCharter(raw: unknown[], revision: number) {
       };
       sections.push(current);
     }
-    if (line) {
+    const section = current;
+    const isList = n === 12 || n === 17 || (depth > 0 && n === 13);
+    const skipDuplicateHeading = startedSection && heading && plain.replace(/[:：]$/, '') === section.title;
+    if (line && !skipDuplicateHeading) {
       const prefix =
         n === 17
           ? data.style?.done
@@ -136,11 +142,14 @@ export function splitCharter(raw: unknown[], revision: number) {
               : heading && depth
                 ? '### '
                 : '';
-      current.markdown_content +=
-        (current.markdown_content ? '\n\n' : '') + '  '.repeat(Math.max(0, depth - 1)) + prefix + line;
-      if (!current.summary) current.summary = line;
+      const indent = isList ? '  '.repeat(Math.min(listDepth, 3)) : '';
+      section.markdown_content += (section.markdown_content ? '\n\n' : '') + indent + prefix + line;
+      if (!section.summary) section.summary = line;
+    } else if (skipDuplicateHeading && !section.summary) {
+      section.summary = section.title;
     }
-    for (const child of b.children || []) visit(child, depth + 1);
+    const nextListDepth = isList ? listDepth + 1 : 0;
+    for (const child of b.children || []) visit(child, depth + 1, nextListDepth);
   }
   for (const id of root.children) visit(id, 0);
   return sections;

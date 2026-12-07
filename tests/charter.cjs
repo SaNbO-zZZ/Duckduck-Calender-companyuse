@@ -1,6 +1,7 @@
 const test = require('node:test'),
   assert = require('node:assert/strict');
 const { splitCharter } = require('../dist/auth/lib/charter');
+const { normalizeCharterMarkdown } = require('../dist/shared/charter-markdown');
 const text = (content) => ({ elements: [{ text_run: { content } }] });
 test('charter sync preserves table columns, section order, callouts and checkboxes', () => {
   const blocks = [
@@ -22,11 +23,64 @@ test('charter sync preserves table columns, section order, callouts and checkbox
   const [doc] = splitCharter(blocks, 22);
   assert.match(doc.markdown_content, /\| 左 \| 右 \|\n\| --- \| --- \|\n\| 甲 \| 乙 \|/);
   assert.match(doc.markdown_content, /- \[ \] 核对/);
+  assert.doesNotMatch(doc.markdown_content, /^工作约定/m);
   assert.equal(doc.title, '工作约定');
   assert.equal(doc.is_pinned, true);
   assert.throws(
     () => splitCharter([...blocks.slice(0, -1), { block_id: 'todo', block_type: 999 }], 22),
     /支持/,
+  );
+});
+
+test('charter sync does not indent prose or top-level bullets inside grid/column containers into code blocks', () => {
+  const blocks = [
+    { block_id: 'root', block_type: 1, children: ['h'] },
+    { block_id: 'h', block_type: 4, heading2: text('团队基础规范与考勤制度'), children: ['g'] },
+    { block_id: 'g', block_type: 24, children: ['col'] },
+    { block_id: 'col', block_type: 25, children: ['p1', 'b1'] },
+    {
+      block_id: 'p1',
+      block_type: 2,
+      text: { elements: [{ text_run: { content: '01 工作时间与请假', text_element_style: { bold: true } } }] },
+    },
+    { block_id: 'b1', block_type: 12, bullet: text('默认工作时间为 10:00 至 18:00。'), children: ['b2'] },
+    { block_id: 'b2', block_type: 12, bullet: text('周末加班自愿。') },
+  ];
+  const [doc] = splitCharter(blocks, 277);
+  assert.equal(doc.title, '团队基础规范与考勤制度');
+  assert.doesNotMatch(doc.markdown_content, /^ {4}/m);
+  assert.match(doc.markdown_content, /^\*\*01 工作时间与请假\*\*/m);
+  assert.match(doc.markdown_content, /^- 默认工作时间为 10:00 至 18:00。/m);
+  assert.match(doc.markdown_content, /^ {2}- 周末加班自愿。/m);
+});
+
+test('normalizeCharterMarkdown repairs legacy 4-space container indentation and trims duplicate chapter titles', () => {
+  const legacy = [
+    '团队基础规范与考勤制度',
+    '',
+    '    **01 工作时间与请假**',
+    '',
+    '    - 默认工作时间为 10:00 至 18:00，不强制打卡。',
+    '      - 弹性安排子项。',
+    '',
+    '    - 考勤记录不作考核指标。',
+  ].join('\n');
+  const out = normalizeCharterMarkdown(legacy, '团队基础规范与考勤制度');
+  assert.equal(
+    out,
+    [
+      '**01 工作时间与请假**',
+      '',
+      '- 默认工作时间为 10:00 至 18:00，不强制打卡。',
+      '  - 弹性安排子项。',
+      '',
+      '- 考勤记录不作考核指标。',
+    ].join('\n'),
+  );
+  assert.equal(normalizeCharterMarkdown('单行条款', '单行条款'), '单行条款');
+  assert.equal(
+    normalizeCharterMarkdown('```ts\n    const x = 1;\n```', '代码示例'),
+    '```ts\n    const x = 1;\n```',
   );
 });
 

@@ -1,4 +1,5 @@
 import { displayText } from '../../lib/display-text';
+import { normalizeCharterMarkdown } from '../../../../shared/charter-markdown';
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
@@ -8,6 +9,7 @@ import axios from 'axios';
 import { ArrowLeft, BookOpen, Check, Pin, RefreshCw, Search } from 'lucide-react';
 import { burst, explain, useResource, useUser } from '../../lib/client';
 import { Particles } from './scene/Particles';
+
 type Chapter = {
   slug: string;
   title: string;
@@ -21,6 +23,7 @@ type Chapter = {
 type Handbook = { docs: Chapter[]; version: string; read: number; total: number; acknowledged: boolean };
 type Timing = { id: string; seq: number[]; dur: number[] };
 let timing: Promise<Timing[]> | undefined;
+
 export function OriginalDuckSprite({ id, size = 64 }: { id: string; size?: number }) {
   const [frame, setFrame] = useState(0),
     ref = useRef<HTMLSpanElement>(null),
@@ -41,7 +44,7 @@ export function OriginalDuckSprite({ id, size = 64 }: { id: string; size?: numbe
     timing
       .then((rows) => {
         const spec = rows.find((r) => r.id === id);
-        if (!active || !spec) return;
+        if (!active || !spec || !ref.current) return;
         const play = (i: number) => {
           if (!active) return;
           setFrame(spec.seq[i]);
@@ -68,25 +71,48 @@ export function OriginalDuckSprite({ id, size = 64 }: { id: string; size?: numbe
       role="img"
       aria-label="原创动态鸭"
       className="original-duck"
-      style={{
-        width: size,
-        height: size,
-        backgroundImage: 'url(/assets/duck-original-24/' + id + '/sheet-transparent.png)',
-        backgroundPosition: (frame % 2) * 100 + '% ' + Math.floor(frame / 2) * 100 + '%',
-      }}
+      style={
+        {
+          '--duck-size': size + 'px',
+          backgroundImage: 'url(/assets/duck-original-24/' + id + '/sheet-transparent.png)',
+          backgroundPosition: (frame % 2) * 100 + '% ' + Math.floor(frame / 2) * 100 + '%',
+        } as React.CSSProperties
+      }
     />
   );
 }
-// Walk Markdown text nodes only, preserving original link and image destinations.
+
+// Walk Markdown AST text/html nodes to clean external text and convert safe <br> markers to line breaks.
 function cleanHandbookText() {
   type Node = { type: string; value?: string; children?: Node[]; alt?: string };
   function clean(node: Node) {
-    if (node.type === 'text' && node.value) node.value = displayText(node.value);
     if (node.alt) node.alt = displayText(node.alt);
-    node.children?.forEach(clean);
+    if (!node.children) return;
+    const next: Node[] = [];
+    for (const child of node.children) {
+      if (child.type === 'html' && child.value && /^<br\s*\/?>$/i.test(child.value.trim())) {
+        next.push({ type: 'break' });
+        continue;
+      }
+      if (child.type === 'text' && child.value) {
+        const parts = child.value.split(/<br\s*\/?>/i);
+        if (parts.length > 1) {
+          parts.forEach((part, idx) => {
+            if (part) next.push({ type: 'text', value: displayText(part) });
+            if (idx < parts.length - 1) next.push({ type: 'break' });
+          });
+          continue;
+        }
+        child.value = displayText(child.value);
+      }
+      clean(child);
+      next.push(child);
+    }
+    node.children = next;
   }
   return clean;
 }
+
 export default function Charter() {
   const user = useUser(),
     [rev, refresh] = useState(0),
@@ -97,14 +123,32 @@ export default function Charter() {
     [message, setMessage] = useState(''),
     [justRead, setRead] = useState(''),
     reduce = useReducedMotion();
-  const docs = (data?.docs || []).map((c) => ({
-    ...c, category: displayText(c.category === '章节' ? c.title : c.category), title: displayText(c.title),
-  })),
-    matches = docs.filter(
-      (c) =>
-        (category === '全部' || c.category === category) &&
-        (c.title + c.markdown_content).toLowerCase().includes(search.trim().toLowerCase()),
-    );
+
+  const docs = (data?.docs || []).map((c, idx) => {
+    const title = displayText(c.title);
+    const rawCategory = displayText(c.category);
+    const resolvedCategory = rawCategory === '章节' ? title : rawCategory;
+    const chapterIndex = String(idx + 1).padStart(2, '0');
+    const eyebrow =
+      rawCategory === '章节' || rawCategory === title ? '第 ' + chapterIndex + ' 章' : rawCategory;
+    const body = normalizeCharterMarkdown(c.markdown_content, title);
+    return {
+      ...c,
+      title,
+      category: resolvedCategory,
+      eyebrow,
+      chapterIndex,
+      body,
+    };
+  });
+
+  const queryText = search.trim().toLowerCase();
+  const matches = docs.filter(
+    (c) =>
+      (category === '全部' || c.category === category) &&
+      (c.title + '\n' + c.body).toLowerCase().includes(queryText),
+  );
+
   async function action(name: string, body: object = {}) {
     if (busy) return;
     setBusy(true);
@@ -122,7 +166,10 @@ export default function Charter() {
       setBusy(false);
     }
   }
+
   const ack = !!data?.version && (data.acknowledged || justRead === data.version);
+  const progressPct = data?.total ? Math.min(100, Math.round(((data.read || 0) / data.total) * 100)) : 0;
+
   return (
     <main className="handbook">
       <Particles night={false} />
@@ -133,14 +180,14 @@ export default function Charter() {
             返回日历
           </Link>
           {user.role === 'admin' && (
-            <button disabled={busy} onClick={() => action('sync')}>
+            <button type="button" disabled={busy} onClick={() => action('sync')}>
               <RefreshCw size={15} />
               从飞书文档同步
             </button>
           )}
         </header>
         <section className="book-cover">
-          <div>
+          <div className="book-cover-copy">
             <span className="section-label">
               <BookOpen size={16} />
               团队手册
@@ -148,31 +195,50 @@ export default function Charter() {
             <h1>鸭鸭公约</h1>
             <p>{data?.version ? '飞书修订 ' + Number(data.version.slice(1)) : '公约同步中'}</p>
           </div>
-          <OriginalDuckSprite id="01" size={110} />
+          <OriginalDuckSprite id="01" size={108} />
           <div className="read-progress">
             <span>全员阅读进度</span>
             <strong>
               {data?.read ?? 0} / {data?.total ?? 0}
             </strong>
-            <progress value={data?.read || 0} max={data?.total || 1} />
+            <div
+              className="read-progress-track"
+              role="progressbar"
+              aria-label="全员阅读进度"
+              aria-valuenow={data?.read ?? 0}
+              aria-valuemin={0}
+              aria-valuemax={data?.total || 1}
+            >
+              <span className="read-progress-fill" style={{ width: progressPct + '%' }} />
+            </div>
           </div>
         </section>
-        {message && <p role="status">{message}</p>}
+        {message && (
+          <p className="book-feedback" role="status">
+            {message}
+          </p>
+        )}
         {error && (
-          <p role="alert">
-            {error} <button onClick={() => refresh((r) => r + 1)}>重试</button>
+          <p className="book-feedback book-feedback-error" role="alert">
+            <span>{error}</span>
+            <button type="button" onClick={() => refresh((r) => r + 1)}>
+              重试
+            </button>
           </p>
         )}
         <div className="book-layout">
-          <aside className="card contents">
+          <aside className="card book-toc" aria-label="章节目录">
             <h2>章节目录</h2>
-            {matches.map((c, i) => (
-              <a key={c.slug} href={'#' + c.slug}>
-                {String(i + 1).padStart(2, '0')} {c.title}
-              </a>
-            ))}
+            <nav className="book-toc-list">
+              {matches.map((c) => (
+                <a key={c.slug} href={'#' + c.slug}>
+                  <span className="toc-index">{c.chapterIndex}</span>
+                  <span>{c.title}</span>
+                </a>
+              ))}
+            </nav>
           </aside>
-          <section>
+          <section className="book-main">
             <label className="book-search">
               <Search size={17} />
               <input
@@ -182,9 +248,14 @@ export default function Charter() {
                 aria-label="搜索公约条款"
               />
             </label>
-            <div className="filters">
+            <div className="filters" role="group" aria-label="章节筛选">
               {['全部', ...new Set(docs.map((c) => c.category))].map((v) => (
-                <button key={v} aria-pressed={category === v} onClick={() => setCategory(v)}>
+                <button
+                  key={v}
+                  type="button"
+                  aria-pressed={category === v}
+                  onClick={() => setCategory(v)}
+                >
                   {v}
                 </button>
               ))}
@@ -194,14 +265,13 @@ export default function Charter() {
                 id={c.slug}
                 key={c.slug}
                 className="chapter card"
-                initial={{ opacity: 0, y: reduce ? 0 : 18 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: Math.min(i, 3) * 0.06 }}
+                initial={{ opacity: 1, y: reduce ? 0 : 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.24, delay: Math.min(i, 3) * 0.04 }}
               >
                 <div className="chapter-heading">
-                  <div>
-                    <span>{c.category}</span>
+                  <div className="chapter-heading-text">
+                    <span className="chapter-eyebrow">{c.eyebrow}</span>
                     <h2>{c.title}</h2>
                   </div>
                   <OriginalDuckSprite id={c.duck_sticker_id || '01'} />
@@ -212,50 +282,72 @@ export default function Charter() {
                     鸭鸭划重点
                   </div>
                 )}
-                <Markdown remarkPlugins={[gfm, cleanHandbookText]}>{c.markdown_content}</Markdown>
+                <div className="chapter-body">
+                  <Markdown
+                    remarkPlugins={[gfm, cleanHandbookText]}
+                    components={{
+                      table: ({ children, ...props }) => (
+                        <div className="chapter-table-wrap">
+                          <table {...props}>{children}</table>
+                        </div>
+                      ),
+                      a: ({ href, children, ...props }) => (
+                        <a href={href} target="_blank" rel="noreferrer" {...props}>
+                          {children}
+                        </a>
+                      ),
+                    }}
+                  >
+                    {c.body}
+                  </Markdown>
+                </div>
                 {user.role === 'admin' && (
                   <details>
                     <summary>章节设置</summary>
-                    <label>
-                      配图{' '}
-                      <select
-                        value={c.duck_sticker_id}
-                        disabled={busy}
-                        onChange={(e) =>
-                          action('edit', {
-                            slug: c.slug,
-                            duck_sticker_id: e.target.value,
-                            is_pinned: c.is_pinned,
-                          })
-                        }
-                      >
-                        {Array.from({ length: 24 }, (_, i) => String(i + 1).padStart(2, '0')).map(
-                          (id) => (
-                            <option key={id}>{id}</option>
-                          ),
-                        )}
-                      </select>
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={c.is_pinned}
-                        disabled={busy}
-                        onChange={(e) =>
-                          action('edit', {
-                            slug: c.slug,
-                            duck_sticker_id: c.duck_sticker_id,
-                            is_pinned: e.target.checked,
-                          })
-                        }
-                      />{' '}
-                      标为重点条款
-                    </label>
+                    <div className="chapter-settings-row">
+                      <label>
+                        配图
+                        <select
+                          value={c.duck_sticker_id}
+                          disabled={busy}
+                          onChange={(e) =>
+                            action('edit', {
+                              slug: c.slug,
+                              duck_sticker_id: e.target.value,
+                              is_pinned: c.is_pinned,
+                            })
+                          }
+                        >
+                          {Array.from({ length: 24 }, (_, idx) => String(idx + 1).padStart(2, '0')).map(
+                            (id) => (
+                              <option key={id}>{id}</option>
+                            ),
+                          )}
+                        </select>
+                      </label>
+                      <label className="chapter-pin-toggle">
+                        <input
+                          type="checkbox"
+                          checked={c.is_pinned}
+                          disabled={busy}
+                          onChange={(e) =>
+                            action('edit', {
+                              slug: c.slug,
+                              duck_sticker_id: c.duck_sticker_id,
+                              is_pinned: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>标为重点条款</span>
+                      </label>
+                    </div>
                   </details>
                 )}
               </motion.article>
             ))}
-            {data && !matches.length && <p>{docs.length ? '没有匹配条款。' : '暂无已同步的章节。'}</p>}
+            {data && !matches.length && (
+              <p className="card book-empty">{docs.length ? '没有匹配条款。' : '暂无已同步的章节。'}</p>
+            )}
             {data?.version && (
               <section className="card read-card">
                 {ack ? (
@@ -268,14 +360,18 @@ export default function Charter() {
                     鸭鸭已阅
                   </motion.strong>
                 ) : (
-                  <button
-                    className="primary"
-                    disabled={busy}
-                    onClick={() => action('ack', { version: data.version })}
-                  >
-                    <Check size={18} />
-                    我已认真读完并同意
-                  </button>
+                  <>
+                    <p className="read-card-hint">阅读完以上全部章节后，点击确认完成本期已阅记录。</p>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busy}
+                      onClick={() => action('ack', { version: data.version })}
+                    >
+                      <Check size={18} />
+                      我已认真读完并同意
+                    </button>
+                  </>
                 )}
               </section>
             )}
