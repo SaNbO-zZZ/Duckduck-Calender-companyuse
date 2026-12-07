@@ -92,3 +92,7 @@ Step 1 核验的只读 Production 部署为 `dpl_CTjz9KkRMvjXkv4WWarvkmyFprDK`�
 ### 四类菜单补充验收
 
 2026-12-01，晚到、病假、事假、出差在正式机器人桌面端各提交一笔，再从各自回执撤销。每笔提交时月历 1 条、撤销后 0 条，台账各保留一行「已撤销」，回执锁定为第 2 版。飞书受理指定批次全部 16 条知会。主库 123 笔与 123 条有编号台账行全部匹配，另保留 3 条无编号历史行。生产群聊测试待指定测试群。
+
+## 2026-12-07　鸭鸭公约双端布局与格式修复上线
+
+北京时间 11:44，经负责人批准，已从干净分支 `codex/charter-layout-fix`（固定提交 `876785f`，代码修复 `e0fef59`）部署并 Promote 正式站到 [`dpl_Dhnq5epG35DiaUUdqTTHGbCbCRm7`](https://vercel.com/sa-nb-o/ducky-calendar/Dhnq5epG35DiaUUdqTTHGbCbCRm7)（回退基线为 `dpl_J6xvTxX5xY1S4jZjg6TsZcsLxVrV`）。正式域名回读 Ready，9 个函数完整保留；`/`、`/charter`、`/duty-exchange`、`/release-announcement` 均返回 HTTP 200，`/api/auth/me` 匿名返回 401，`/api/feishu/events` 与 `/api/feishu/cards` 匿名错误签名均返回 403；线上资源 `index-B5XKO0sp.css` 与 `Charter-C1dKw8VL.js` 已核实生效。
