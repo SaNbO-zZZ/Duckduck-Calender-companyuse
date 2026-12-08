@@ -255,12 +255,39 @@ async function actionCard(api: Feishu, e: BotEvent, people: People) {
   }
 }
 const menuType = { leave_sick: '病假', leave_personal: '事假', leave_business: '出差' } as const;
+export function isLegacyChatRedirectEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.DUCKY_LEGACY_CHAT_REDIRECT_ENABLED ?? '').trim().toLowerCase();
+  return raw === '1' || raw === 'true';
+}
+function legacyMigrationCard(): Card {
+  const webUrl =
+    (process.env.APP_BASE_URL || 'https://calendar.alphapulsex.online').trim() ||
+    'https://calendar.alphapulsex.online';
+  return card('考勤对话入口已升级至 AlphaPulse Company Agent', [
+    paragraph(
+      '鸭鸭日历聊天对话入口已平滑升级。请前往飞书搜索并私聊「AlphaPulse Company Agent」办理请假、晚到、早退与团队排班查询。',
+    ),
+    paragraph(
+      '既有鸭鸭日历网页工作台及此前发出的历史考勤回执卡「修改 / 撤销」功能均完整保留，可继续正常使用。',
+    ),
+    {
+      tag: 'button',
+      text: plain('打开鸭鸭日历网页工作台'),
+      type: 'default',
+      behaviors: [{ type: 'open_url', default_url: webUrl }],
+    },
+  ]);
+}
 export async function dispatchBot(api: Feishu, e: BotEvent): Promise<Card | undefined> {
   requireBusinessWrites();
   const [people, remembered] = await Promise.all([directory(), defaultMentor(e.actor)]);
   const employee = people.find((p) => p.open_id === e.actor);
   if (!employee) throw new HttpError(403, '仅在职成员可使用。');
   if (e.type === 'card.action.trigger') return actionCard(api, e, people);
+  if (isLegacyChatRedirectEnabled()) {
+    await api.sendCard(e.actor, 'bot:' + e.id, legacyMigrationCard(), e.replyTo);
+    return;
+  }
   const key = messageUuid('registration:' + e.id);
   const prior = await existing(key, e.actor);
   if (prior?.record_state === 'created') {
